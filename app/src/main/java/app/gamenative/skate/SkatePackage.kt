@@ -68,6 +68,12 @@ class SkatePackage private constructor(
 
         private const val GUEST_ROOT = "G:\\"
 
+        /** The env names that are paths inside the package; every other value is passed verbatim. */
+        private val PATH_ENV = setOf("SOTSK_ROOT", "SOTSK_DATA")
+
+        /** The profiles the adapter's SOTSK_PAD accepts; a typo would widen the mapper, not disable it. */
+        private val PAD_MODES = setOf("full", "keys", "gestures")
+
         fun load(root: File): SkatePackage {
             val manifest = File(root, FILE)
             check(manifest.isFile) {
@@ -87,7 +93,18 @@ class SkatePackage private constructor(
             val requests = install.getJSONObject("requests")
             val env = linkedMapOf<String, String>()
             json.optJSONObject("env")?.let { declared ->
-                for (key in declared.keys()) env[key] = guestPath(declared.getString(key))
+                for (key in declared.keys()) {
+                    val value = declared.getString(key)
+                    // Only the two names that are paths inside the package get the guest drive. A
+                    // value like SOTSK_PAD=keys went through the same conversion once and reached
+                    // the adapter as `G:\keys`, which it refused - silently enabling the full pad
+                    // mapper over ConsolePort.
+                    env[key] = if (key in PATH_ENV) guestPath(value) else value
+                }
+            }
+            val padMode = env["SOTSK_PAD"]
+            check(padMode == null || padMode in PAD_MODES) {
+                "The Skate package sets SOTSK_PAD=$padMode; the adapter knows ${PAD_MODES.joinToString(", ")}."
             }
             val files = mutableListOf<FileHash>()
             (json.optJSONArray("files") ?: JSONArray()).let { array ->

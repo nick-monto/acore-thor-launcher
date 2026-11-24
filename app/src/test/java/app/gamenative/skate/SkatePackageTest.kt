@@ -21,6 +21,7 @@ class SkatePackageTest {
         wire: Int = SkatePackage.WIRE,
         clientBytes: String = "wow-12340",
         adapterBytes: String = "adapter",
+        padMode: String = "keys",
     ): SkatePackage {
         val clientDir = File(root, "client")
         clientDir.mkdirs()
@@ -70,7 +71,7 @@ class SkatePackageTest {
             .put("client", JSONObject().put("exe", "client/Wow.exe").put("sha256", SkatePackage.sha256(exe)))
             .put(
                 "env",
-                JSONObject().put("SOTSK_ROOT", ".").put("SOTSK_DATA", "client/Data"),
+                JSONObject().put("SOTSK_ROOT", ".").put("SOTSK_DATA", "client/Data").put("SOTSK_PAD", padMode),
             )
             .put(
                 "install",
@@ -99,7 +100,17 @@ class SkatePackageTest {
 
         assertEquals("G:\\", pkg.env["SOTSK_ROOT"])
         assertEquals("G:\\client\\Data", pkg.env["SOTSK_DATA"])
+        // The adapter's profile is a word, not a path: mangling it into `G:\keys` made it refuse the
+        // value and run the full mapper over ConsolePort.
+        assertEquals("keys", pkg.env["SOTSK_PAD"])
         assertEquals(File(pkg.root, "client"), pkg.clientDir)
+    }
+
+    @Test
+    fun `an unknown pad profile is refused`() {
+        val error = runCatching { writePackage(tempRoot(), padMode = "auto") }.exceptionOrNull()
+
+        assertTrue(error?.message.orEmpty().contains("SOTSK_PAD"))
     }
 
     @Test
