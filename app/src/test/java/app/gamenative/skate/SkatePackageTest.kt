@@ -22,6 +22,7 @@ class SkatePackageTest {
         clientBytes: String = "wow-12340",
         adapterBytes: String = "adapter",
         padMode: String = "keys",
+        bindings: String? = null,
     ): SkatePackage {
         val clientDir = File(root, "client")
         clientDir.mkdirs()
@@ -49,12 +50,15 @@ class SkatePackageTest {
         assets.mkdirs()
         File(assets, "rig.json").writeText("{}")
 
+        if (bindings != null) File(root, "native-probe/consoleport-bindings.txt").writeText(bindings)
+
         val files = JSONArray()
-        for (relative in listOf(
+        for (relative in listOfNotNull(
             "native-probe/build/dinput8.dll",
             "build/debug/wrath-skate-bridge.exe",
             "native-probe/addon/WrathRoll.toc",
             "native-probe/addon/WrathRoll.lua",
+            "native-probe/consoleport-bindings.txt".takeIf { bindings != null },
         )) {
             val file = File(root, relative)
             files.put(
@@ -87,6 +91,10 @@ class SkatePackageTest {
                     .put(
                         "requests",
                         JSONObject().put("from", "native-probe/requests/accepted").put("to", "native-probe"),
+                    )
+                    .put(
+                        "bindings",
+                        JSONObject().put("from", "native-probe/consoleport-bindings.txt"),
                     ),
             )
             .put("files", files)
@@ -111,6 +119,48 @@ class SkatePackageTest {
         val error = runCatching { writePackage(tempRoot(), padMode = "auto") }.exceptionOrNull()
 
         assertTrue(error?.message.orEmpty().contains("SOTSK_PAD"))
+    }
+
+    @Test
+    fun `a missing pad row is written back into the account cache`() {
+        val pkg = writePackage(tempRoot(), bindings = "F1  CP_L_UP\nF12 CP_R_LEFT\n")
+        val cache = File(pkg.clientDir, "WTF/Account/PLAYER/bindings-cache.wtf")
+        cache.parentFile!!.mkdirs()
+        cache.writeText("bind W MOVEFORWARD\n")
+
+        SkateInstall.ensure(pkg, onStatus = {})
+
+        val lines = cache.readLines()
+        assertTrue(lines.contains("bind W MOVEFORWARD"))
+        assertTrue(lines.contains("bind F1 CP_L_UP"))
+        assertTrue(lines.contains("bind F12 CP_R_LEFT"))
+    }
+
+    @Test
+    fun `a remapped row and a taken key are left alone`() {
+        val pkg = writePackage(tempRoot(), bindings = "F1 CP_L_UP\nF7 CP_T1\n")
+        val cache = File(pkg.clientDir, "WTF/Account/PLAYER/bindings-cache.wtf")
+        cache.parentFile!!.mkdirs()
+        val original = "bind F1 TOGGLEWORLDMAP\nbind F6 CP_T1\n"
+        cache.writeText(original)
+
+        SkateInstall.ensure(pkg, onStatus = {})
+
+        assertEquals(original, cache.readText())
+    }
+
+    @Test
+    fun `the repair runs even when the package itself is unchanged`() {
+        val pkg = writePackage(tempRoot(), bindings = "F1  CP_L_UP\n")
+        val cache = File(pkg.clientDir, "WTF/Account/PLAYER/bindings-cache.wtf")
+        cache.parentFile!!.mkdirs()
+        SkateInstall.ensure(pkg, onStatus = {})
+
+        // What `/cp recalibrate` leaves behind: every row unbound, the package untouched.
+        cache.writeText("bind W MOVEFORWARD\n")
+        SkateInstall.ensure(pkg, onStatus = {})
+
+        assertTrue(cache.readLines().contains("bind F1 CP_L_UP"))
     }
 
     @Test

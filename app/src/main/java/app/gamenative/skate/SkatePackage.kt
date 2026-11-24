@@ -25,6 +25,8 @@ class SkatePackage private constructor(
     val addonTo: String,
     val requestsFrom: String,
     val requestsTo: String,
+    /** `<key> <row>` lines the launcher writes into each account's binding cache; absent = none. */
+    val bindingsFrom: String,
     val env: Map<String, String>,
     val files: List<FileHash>,
 ) {
@@ -125,6 +127,7 @@ class SkatePackage private constructor(
                 addonTo = addon.getString("to"),
                 requestsFrom = requests.getString("from"),
                 requestsTo = requests.getString("to"),
+                bindingsFrom = install.optJSONObject("bindings")?.optString("from").orEmpty(),
                 env = env,
                 files = files,
             )

@@ -20,6 +20,7 @@ object SkateInstall {
         }
         pkg.verifyPayload()
         pkg.verifyClient()
+        applyPadBindings(pkg)
 
         val adapter = pkg.file(pkg.adapterFrom)
         val adapterHash = SkatePackage.sha256(adapter)
@@ -56,5 +57,54 @@ object SkateInstall {
         File(pkg.root, "native-probe/build").mkdirs()
 
         marker.writeText("$stamp\n")
+    }
+
+    /**
+     * Puts back a ConsolePort pad row that went missing, before the client reads the cache.
+     *
+     * `/cp recalibrate` unbinds every row first (`CalibrateController(true)` in ConsolePort's
+     * Splash.lua) and then walks a wizard written for a pad that reports raw input - this install
+     * reports keys - so a run on the Thor leaves the pad with no rows and the wizard reopening at
+     * every login. The rows are data and the package carries them, so a launch repairs what is
+     * missing. A row the player has given a key of its own is never touched, and neither is a key
+     * that is already bound to something else.
+     */
+    private fun applyPadBindings(pkg: SkatePackage) {
+        if (pkg.bindingsFrom.isEmpty()) return
+        val source = pkg.file(pkg.bindingsFrom)
+        if (!source.isFile) return
+        val rows = source.readLines().mapNotNull { rowParts(it) }
+        if (rows.isEmpty()) return
+        val accounts = File(pkg.clientDir, "WTF/Account").listFiles()?.filter { it.isDirectory }.orEmpty()
+        for (account in accounts) {
+            val cache = File(account, "bindings-cache.wtf")
+            val lines = if (cache.isFile) cache.readLines().toMutableList() else mutableListOf()
+            val bindings = lines.mapNotNull { bindingParts(it) }
+            var added = 0
+            for ((key, row) in rows) {
+                if (bindings.any { it.second == row }) continue
+                if (bindings.any { it.first.equals(key, ignoreCase = true) }) continue
+                lines += "bind $key $row"
+                added++
+            }
+            if (added > 0) {
+                cache.parentFile?.mkdirs()
+                cache.writeText(lines.joinToString("\n", postfix = "\n"))
+            }
+        }
+    }
+
+    /** `F1 CP_L_UP` from the package's table, so its comments fall out. */
+    private fun rowParts(line: String): Pair<String, String>? {
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size != 2 || !parts[1].startsWith("CP_")) return null
+        return parts[0] to parts[1]
+    }
+
+    /** `bind F1 CP_L_UP` as (F1, CP_L_UP), from a cache line. */
+    private fun bindingParts(line: String): Pair<String, String>? {
+        val parts = line.trim().split(Regex("\\s+"))
+        if (parts.size < 3 || !parts[0].equals("bind", ignoreCase = true)) return null
+        return parts[1] to parts[2]
     }
 }
