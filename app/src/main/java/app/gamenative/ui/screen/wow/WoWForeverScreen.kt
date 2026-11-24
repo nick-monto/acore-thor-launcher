@@ -1949,6 +1949,12 @@ private fun containerConfig(
             // Wine's own dinput8 and ignore the adapter beside Wow.exe. The adapter only
             // initializes inside the client, so the other processes ignore it.
             put("WINEDLLOVERRIDES", "dinput8=n,b")
+        } else {
+            // The AzerothCore flavour still gets ensureLocalControllerProfile below, which is what
+            // feeds ConsolePort its keys. If the adapter is installed beside that client too, it must
+            // keep only the mode chord and the L2+R2 interact; two full mappers on one pad are what
+            // made WrathRoll and ConsolePort fight for the controller.
+            put("SOTSK_PAD", "gestures")
         }
     }.toEscapedString()
     return JSONObject().apply {
