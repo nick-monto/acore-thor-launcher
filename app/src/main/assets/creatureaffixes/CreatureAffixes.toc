@@ -1,6 +1,6 @@
 ## Interface: 30300
 ## Title: CreatureAffixes
-## Version: 0.3.7
+## Version: 0.3.8
 ## Notes: Composes target/focus names and all TidyPlates nameplates from carrier auras; untargeted plates use the native adapter's GUID bridge and fall back to target/mouseover without it. Needs mod-creature-affixes; TidyPlates and the native adapter are optional.
 ## OptionalDeps: TidyPlates
 CreatureAffixes_Data.lua
