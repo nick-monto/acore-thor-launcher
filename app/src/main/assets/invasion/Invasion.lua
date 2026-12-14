@@ -1,9 +1,9 @@
 -- Invasion - client half of mod-faction-invasion.
 --
--- The server sends one tab-separated INVS line on start and one on end, and
--- answers INVS<TAB>hello with the current state. The start line carries the
--- event's WorldMapArea world bounds, so the circle is placed with the same
--- transform the client uses for its own pins:
+-- The server sends one tab-separated INVS line on start, one on end, and a
+-- chest line when a reward chest is available. It answers INVS<TAB>hello with
+-- the current event and chest state. The lines carry WorldMapArea world bounds,
+-- so markers are placed with the same transform the client uses for its own pins:
 --
 --   u = (left - worldY) / (left - right)      -- left = max world Y
 --   v = (top  - worldX) / (top  - bottom)     -- top  = max world X
@@ -23,8 +23,8 @@ local MAP_TO_CONTINENT = {
 }
 
 -- The server sends a zone id (AreaTable id), while the client's world map works
--- in continent/zone indexes. Keep the 20 curated anchors' ids here so /invasion can
--- select the zone and the circle only draws on that zone's map.
+-- in continent/zone indexes. Keep the 20 supported zone ids here so /invasion can
+-- select the zone and markers only draw on that zone's map.
 local ZONE_NAMES = {
     [495] = "Howling Fjord",
     [210] = "Icecrown",
@@ -56,8 +56,11 @@ local function sameZoneName(a, b)
 end
 
 local event = nil
+local chest = nil
 local worldFrame = nil
+local chestWorldFrame = nil
 local minimapFrame = nil
+local chestMinimapFrame = nil
 local minimapDriver = nil
 local hudFrame = nil
 local minimapCircle = nil
@@ -65,15 +68,12 @@ local announcedLogin = false
 local debugMessages = false
 local worldMapHooked = false
 
-local function eventZoneIndex()
-    if not event then
-        return nil
-    end
-    local continent = MAP_TO_CONTINENT[event.map]
+local function zoneIndexFor(zoneId, mapId)
+    local continent = MAP_TO_CONTINENT[mapId]
     if not continent then
         return nil
     end
-    local zoneName = ZONE_NAMES[event.zone]
+    local zoneName = ZONE_NAMES[zoneId]
     if not zoneName then
         return nil, continent
     end
@@ -84,6 +84,19 @@ local function eventZoneIndex()
         end
     end
     return nil, continent
+end
+
+local function eventZoneIndex()
+    if not event then
+        return nil
+    end
+    return zoneIndexFor(event.zone, event.map)
+end
+
+local function playerInZone(zoneId)
+    local zoneName = ZONE_NAMES[zoneId]
+    local playerZone = GetRealZoneText and GetRealZoneText() or nil
+    return not zoneName or not playerZone or sameZoneName(playerZone, zoneName)
 end
 
 local function now()
@@ -197,6 +210,122 @@ local function placeOnWorldMap()
     frame:Show()
 end
 
+local function clearChest()
+    chest = nil
+    if chestWorldFrame then
+        chestWorldFrame:Hide()
+    end
+    if chestMinimapFrame then
+        chestMinimapFrame:Hide()
+    end
+end
+
+local function ensureChestFrames()
+    if not chestMinimapFrame and Minimap then
+        local frame = CreateFrame("Frame", "InvasionChestMinimap", Minimap)
+        frame:SetSize(20, 20)
+        frame:SetFrameStrata("HIGH")
+        frame:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 10)
+
+        frame.back = frame:CreateTexture(nil, "BACKGROUND")
+        frame.back:SetAllPoints(frame)
+        frame.back:SetTexture("Interface\\Buttons\\WHITE8X8")
+        frame.back:SetVertexColor(1.0, 0.80, 0.15, 1.0)
+
+        frame.icon = frame:CreateTexture(nil, "ARTWORK")
+        frame.icon:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
+        frame.icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
+        frame.icon:SetTexture("Interface\\Icons\\INV_Box_01")
+
+        frame:Hide()
+        chestMinimapFrame = frame
+    end
+
+    if not chestWorldFrame and WorldMapButton then
+        local frame = CreateFrame("Frame", "InvasionChestWorld", WorldMapButton)
+        frame:SetSize(24, 24)
+        frame:SetFrameStrata("HIGH")
+        frame:SetFrameLevel(WorldMapButton:GetFrameLevel() + 25)
+
+        frame.back = frame:CreateTexture(nil, "BACKGROUND")
+        frame.back:SetAllPoints(frame)
+        frame.back:SetTexture("Interface\\Buttons\\WHITE8X8")
+        frame.back:SetVertexColor(1.0, 0.80, 0.15, 1.0)
+
+        frame.icon = frame:CreateTexture(nil, "ARTWORK")
+        frame.icon:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -2)
+        frame.icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2, 2)
+        frame.icon:SetTexture("Interface\\Icons\\INV_Box_01")
+
+        frame:Hide()
+        chestWorldFrame = frame
+    end
+end
+
+local function placeChestOnWorldMap()
+    ensureChestFrames()
+    local frame = chestWorldFrame
+    if not frame then
+        return
+    end
+    if not chest or not chest.x or not chest.y then
+        frame:Hide()
+        return
+    end
+    if chest.expires and chest.expires > 0 and now() > chest.expires then
+        clearChest()
+        return
+    end
+
+    local zoneIndex, chestContinent = zoneIndexFor(chest.zone, chest.map)
+    local currentContinent = (GetCurrentMapContinent() or -1) + 1
+    local currentZone = GetCurrentMapZone() or 0
+    if chestContinent and currentContinent ~= chestContinent then
+        frame:Hide()
+        return
+    end
+
+    local onZone = currentZone > 0 and
+        (not zoneIndex or currentZone == zoneIndex or currentZone == zoneIndex - 1)
+    local onContinent = chestContinent and not onZone and currentZone < 1
+    if not onZone and not onContinent then
+        frame:Hide()
+        return
+    end
+
+    local w = WorldMapButton:GetWidth()
+    local h = WorldMapButton:GetHeight()
+    if w <= 0 or h <= 0 then
+        frame:Hide()
+        return
+    end
+
+    local u, v
+    if onZone then
+        if not chest.left or not chest.right or not chest.top or not chest.bottom then
+            frame:Hide()
+            return
+        end
+        local spanX = chest.left - chest.right
+        local spanY = chest.top - chest.bottom
+        if spanX == 0 or spanY == 0 then
+            frame:Hide()
+            return
+        end
+        u = (chest.left - chest.y) / spanX
+        v = (chest.top - chest.x) / spanY
+    else
+        local units = 33.3333
+        local span = 1024
+        u = (chest.x / units + span / 2) / span
+        v = (-chest.y / units + span / 2) / span
+    end
+
+    frame:ClearAllPoints()
+    frame:SetPoint("CENTER", WorldMapButton, "TOPLEFT", u * w, -v * h)
+    frame:Show()
+end
+
 local MINIMAP_DIAMETER = {
     outdoor = { 466 + 2 / 3, 400, 333 + 1 / 3, 266 + 2 / 6, 200, 133 + 1 / 3 },
     indoor = { 300, 240, 180, 120, 80, 50 },
@@ -211,9 +340,7 @@ local function normalizeAngle(angle)
 end
 
 local function playerInEventZone()
-    local zoneName = ZONE_NAMES[event.zone]
-    local playerZone = GetRealZoneText and GetRealZoneText() or nil
-    return not zoneName or not playerZone or sameZoneName(playerZone, zoneName)
+    return event and playerInZone(event.zone)
 end
 
 local function minimapDiameter()
@@ -227,6 +354,58 @@ local function minimapRotation()
         return -(MiniMapCompassRing:GetFacing() or 0)
     end
     return 0
+end
+
+local function updateChestMinimap()
+    if not chestMinimapFrame then
+        return
+    end
+    if not chest or not chest.left or not chest.right or not chest.top or not chest.bottom then
+        chestMinimapFrame:Hide()
+        return
+    end
+    if chest.expires and chest.expires > 0 and now() > chest.expires then
+        clearChest()
+        return
+    end
+    if not playerInZone(chest.zone) then
+        chestMinimapFrame:Hide()
+        return
+    end
+
+    local u, v = GetPlayerMapPosition("player")
+    if not u or not v or (u == 0 and v == 0) then
+        chestMinimapFrame:Hide()
+        return
+    end
+
+    local spanX = chest.left - chest.right
+    local spanY = chest.top - chest.bottom
+    if spanX == 0 or spanY == 0 then
+        chestMinimapFrame:Hide()
+        return
+    end
+
+    local width = Minimap:GetWidth() or 140
+    local scale = width / minimapDiameter()
+    local targetU = (chest.left - chest.y) / spanX
+    local targetV = (chest.top - chest.x) / spanY
+    local cx = (targetU - u) * spanX * scale
+    local cy = -(targetV - v) * spanY * scale
+    local theta = minimapRotation()
+    if theta ~= 0 then
+        local c, s = math.cos(theta), math.sin(theta)
+        cx, cy = cx * c - cy * s, cx * s + cy * c
+    end
+
+    if math.sqrt(cx * cx + cy * cy) > width / 2 - 8 then
+        chestMinimapFrame:Hide()
+        return
+    end
+
+    chestMinimapFrame:ClearAllPoints()
+    chestMinimapFrame:SetPoint("CENTER", Minimap, "CENTER", cx, cy)
+    chestMinimapFrame:Show()
 end
 
 local function ensureMinimapFrame()
@@ -310,6 +489,7 @@ local function ensureMinimapFrame()
     -- Keep a small always-shown driver on UIParent and let it show/hide them.
     minimapDriver = CreateFrame("Frame", nil, UIParent)
     minimapDriver:SetScript("OnUpdate", function()
+        updateChestMinimap()
         local function hideAll()
             frame:Hide()
             if hudFrame then hudFrame:Hide() end
@@ -547,8 +727,36 @@ local function parseMessage(message)
                 }
             end
         end
+    elseif kind == "chest" then
+        if rest == "clear" then
+            clearChest()
+            placeChestOnWorldMap()
+            return
+        end
+        local map, zone, x, y, expires, left, right, top, bottom = strsplit("\t", rest)
+        map = tonumber(map)
+        zone = tonumber(zone)
+        if not map or not zone then
+            return
+        end
+        ensureChestFrames()
+        ensureMinimapFrame()
+        local remaining = tonumber(expires) or 0
+        chest = {
+            map = map,
+            zone = zone,
+            x = tonumber(x) or 0,
+            y = tonumber(y) or 0,
+            expires = remaining > 0 and (now() + remaining) or 0,
+            left = tonumber(left) or 0,
+            right = tonumber(right) or 0,
+            top = tonumber(top) or 0,
+            bottom = tonumber(bottom) or 0,
+        }
+        placeChestOnWorldMap()
     elseif kind == "none" then
         clearEvent()
+        clearChest()
     elseif kind == "end" then
         local result, _item, _count, announceFlag = strsplit("\t", rest)
         if announceFlag ~= "0" then
@@ -581,7 +789,10 @@ frame:SetScript("OnEvent", function(self, eventName, prefix, message, _, target)
     if eventName == "PLAYER_LOGIN" then
         if WorldMapFrame and not worldMapHooked then
             worldMapHooked = true
-            WorldMapFrame:HookScript("OnShow", placeOnWorldMap)
+            WorldMapFrame:HookScript("OnShow", function()
+                placeOnWorldMap()
+                placeChestOnWorldMap()
+            end)
         end
         SendAddonMessage(PREFIX, "hello", "WHISPER", UnitName("player"))
     elseif eventName == "PLAYER_ENTERING_WORLD" then
@@ -602,6 +813,7 @@ frame:SetScript("OnEvent", function(self, eventName, prefix, message, _, target)
         parseMessage(message)
     elseif eventName == "WORLD_MAP_UPDATE" then
         placeOnWorldMap()
+        placeChestOnWorldMap()
     end
 end)
 
@@ -650,4 +862,4 @@ SlashCmdList["INVASION"] = function(msg)
     end
 end
 
-DEFAULT_CHAT_FRAME:AddMessage("|cffff7f00Invasion|r 1.2.1 loaded. /invasion opens the current invasion; /invasion debug traces INVS messages.")
+DEFAULT_CHAT_FRAME:AddMessage("|cffff7f00Invasion|r 1.3.0 loaded. /invasion opens the current invasion; /invasion debug traces INVS messages.")
