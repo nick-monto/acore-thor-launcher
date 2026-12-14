@@ -2,7 +2,7 @@
 ## Title: Invasion
 ## Notes: World-event marker for the realm's mod-faction-invasion: zone alert, screen direction arrow with distance, world-map/minimap circles, and live mob dots.
 ## Author: Wrath of the Skate King
-## Version: 1.2.0
+## Version: 1.2.1
 ## X-Category: World Events
 
 Invasion.lua

@@ -348,27 +348,8 @@ local function ensureMinimapFrame()
         local relative = normalizeAngle(bearing - facing)
         local label = string.format("%d yd", math.floor(distance + 0.5))
 
-        if hudFrame then
-            hudFrame.arrow:SetRotation(relative)
-            hudFrame.distance:SetText(label)
-            hudFrame:Show()
-        end
-
         local theta = minimapRotation()
-        local edge = math.atan2(-dy, dx)
-        local radius = math.max(20, (Minimap:GetWidth() or 140) / 2 - 18)
-        local ex, ey = math.sin(edge) * radius, math.cos(edge) * radius
-        if theta ~= 0 then
-            local c, s = math.cos(theta), math.sin(theta)
-            ex, ey = ex * c - ey * s, ex * s + ey * c
-            edge = edge + theta
-        end
-        frame:ClearAllPoints()
-        frame:SetPoint("CENTER", Minimap, "CENTER", ex, ey)
-        frame.arrow:SetRotation(-edge)
-        frame.distance:SetText(label)
-        frame:Show()
-
+        local circleVisible = false
         if minimapCircle then
             local width = Minimap:GetWidth() or 140
             local scale = width / minimapDiameter()
@@ -392,6 +373,7 @@ local function ensureMinimapFrame()
             local full = r > 0 and circleDistance + r <= mapRadius - 2
             if full then
                 minimapCircle.ring:Show()
+                circleVisible = true
             else
                 minimapCircle.ring:Hide()
             end
@@ -406,6 +388,7 @@ local function ensureMinimapFrame()
                         seg:ClearAllPoints()
                         seg:SetPoint("CENTER", Minimap, "CENTER", sx, sy)
                         seg:Show()
+                        circleVisible = true
                     else
                         seg:Hide()
                     end
@@ -442,6 +425,34 @@ local function ensureMinimapFrame()
                     dot:Hide()
                 end
             end
+        end
+
+        if hudFrame then
+            if circleVisible then
+                hudFrame:Hide()
+            else
+                hudFrame.arrow:SetRotation(relative)
+                hudFrame.distance:SetText(label)
+                hudFrame:Show()
+            end
+        end
+
+        if circleVisible then
+            frame:Hide()
+        else
+            local edge = math.atan2(-dy, dx)
+            local radius = math.max(20, (Minimap:GetWidth() or 140) / 2 - 18)
+            local ex, ey = math.sin(edge) * radius, math.cos(edge) * radius
+            if theta ~= 0 then
+                local c, s = math.cos(theta), math.sin(theta)
+                ex, ey = ex * c - ey * s, ex * s + ey * c
+                edge = edge + theta
+            end
+            frame:ClearAllPoints()
+            frame:SetPoint("CENTER", Minimap, "CENTER", ex, ey)
+            frame.arrow:SetRotation(-edge)
+            frame.distance:SetText(label)
+            frame:Show()
         end
     end)
     minimapDriver:Show()
@@ -639,4 +650,4 @@ SlashCmdList["INVASION"] = function(msg)
     end
 end
 
-DEFAULT_CHAT_FRAME:AddMessage("|cffff7f00Invasion|r 1.2.0 loaded. /invasion opens the current invasion; /invasion debug traces INVS messages.")
+DEFAULT_CHAT_FRAME:AddMessage("|cffff7f00Invasion|r 1.2.1 loaded. /invasion opens the current invasion; /invasion debug traces INVS messages.")
