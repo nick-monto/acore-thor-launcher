@@ -71,6 +71,38 @@ class LocalAddonsInstallTest {
             root.resolve("Interface/AddOns/CreatureAffixes/CreatureAffixes_Plates.lua")
                 .readText().contains("WrathNameplateGUID"),
         )
+        // Invasion is the client half of mod-faction-invasion. The TOC, the parser and both
+        // generated textures have to land or the world-map circle and minimap arrow are blank.
+        assertTrue(
+            "Invasion was not installed",
+            root.resolve("Interface/AddOns/Invasion/Invasion.toc").isFile,
+        )
+        assertTrue(
+            "Invasion has no client script",
+            root.resolve("Interface/AddOns/Invasion/Invasion.lua").isFile,
+        )
+        assertTrue(
+            "Invasion's world-map ring texture was not installed",
+            root.resolve("Interface/AddOns/Invasion/ring.tga").isFile,
+        )
+        assertTrue(
+            "Invasion's world-map fill texture was not installed",
+            root.resolve("Interface/AddOns/Invasion/disc.tga").isFile,
+        )
+        // DungeonMaps is the client tooltip half of mod-dungeon-maps. Both the TOC and the tooltip
+        // data must land or the stock Hearthstone tooltip text remains visible.
+        assertTrue(
+            "DungeonMaps was not installed",
+            root.resolve("Interface/AddOns/DungeonMaps/DungeonMaps.toc").isFile,
+        )
+        assertTrue(
+            "DungeonMaps' item table was not installed",
+            root.resolve("Interface/AddOns/DungeonMaps/DungeonMaps_Data.lua").isFile,
+        )
+        assertTrue(
+            "DungeonMaps' tooltip script was not installed",
+            root.resolve("Interface/AddOns/DungeonMaps/DungeonMaps.lua").isFile,
+        )
         // The skateboard add-on was retired with its paused server module: a fresh client gets no
         // bar and no bindings for a deck that refuses every press. EInteract was retired with its
         // server module too, so no client is asked to install a key that whispers to nothing.
@@ -83,7 +115,7 @@ class LocalAddonsInstallTest {
             root.resolve("Interface/AddOns/EInteract").exists(),
         )
         // One version: the pinned, unpatched archive.
-        assertEquals("1.5.0-rc2+ei18", root.resolve(".consoleport-version").readText().trim())
+        assertEquals("1.5.0-rc2+ei23", root.resolve(".consoleport-version").readText().trim())
     }
 
     @Test
@@ -130,7 +162,7 @@ class LocalAddonsInstallTest {
             "the retired interact add-on's saved variables outlived it",
             root.resolve("WTF/Account/PLAYER/SavedVariables/EInteract.lua").exists(),
         )
-        assertEquals("1.5.0-rc2+ei18", root.resolve(".consoleport-version").readText().trim())
+        assertEquals("1.5.0-rc2+ei23", root.resolve(".consoleport-version").readText().trim())
     }
 
     @Test

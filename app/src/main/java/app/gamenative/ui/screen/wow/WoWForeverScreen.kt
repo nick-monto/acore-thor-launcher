@@ -129,8 +129,13 @@ private const val LOCAL_ADDON_ARCHIVE = "ConsolePortLK-1.5.0-rc2.zip"
 // plate and keeps the target/mouseover fallback when the adapter is absent;
 // +ei17 asks the server for the affix labels by GUID over the CAFF channel;
 // +ei18 ships the 15/15 modifier pool, visible carrier replacements and the
-// stock visual markers.
-private const val LOCAL_ADDON_VERSION = "1.5.0-rc2+ei18"
+// stock visual markers; +ei19 installs Invasion, the client half of
+// mod-faction-invasion (zone alert, world-map circle, minimap arrow); +ei20
+// corrects the zone-id map lookup and keeps the minimap arrow updating; +ei21
+// moves the add-on command off /inv (a native /invite alias) to /invasion;
+// +ei22 adds the INVS message trace behind /invasion debug; +ei23 installs
+// DungeonMaps, the client tooltip half of mod-dungeon-maps.
+private const val LOCAL_ADDON_VERSION = "1.5.0-rc2+ei23"
 
 /**
  * The runewords add-on: the client half of the realm's mod-runewords. Shipped as assets rather than
@@ -151,6 +156,23 @@ private const val LOCAL_RUNEWORD_ADDON_FOLDER = "Runewords"
  */
 private const val LOCAL_CREATURE_AFFIXES_ADDON = "creatureaffixes"
 private const val LOCAL_CREATURE_AFFIXES_ADDON_FOLDER = "CreatureAffixes"
+
+/**
+ * The Invasion add-on: the client half of the realm's mod-faction-invasion. The server sends one
+ * INVS line on start and one on end; the add-on draws the event circle on the zone's own world map
+ * and an edge arrow on the minimap. The circle is placed from the event's WorldMapArea bounds, so
+ * nothing here is tied to a client DBC build.
+ */
+private const val LOCAL_INVASION_ADDON = "invasion"
+private const val LOCAL_INVASION_ADDON_FOLDER = "Invasion"
+
+/**
+ * The DungeonMaps add-on: the client tooltip half of the realm's mod-dungeon-maps. The map items
+ * borrow the stock Hearthstone spell for its cast bar and visual, so the add-on replaces the
+ * Hearthstone tooltip text and gives future map modifier lines a stable place to render.
+ */
+private const val LOCAL_DUNGEON_MAPS_ADDON = "dungeonmaps"
+private const val LOCAL_DUNGEON_MAPS_ADDON_FOLDER = "DungeonMaps"
 
 /**
  * Add-ons this launcher used to install and no longer ships, cleaned out on the next launch.
@@ -2207,6 +2229,14 @@ internal fun installLocalAddons(context: Context, clientRoot: File, onStatus: (S
     FileUtils.copy(context, LOCAL_CREATURE_AFFIXES_ADDON, File(addOns, LOCAL_CREATURE_AFFIXES_ADDON_FOLDER))
     check(File(addOns, "$LOCAL_CREATURE_AFFIXES_ADDON_FOLDER/$LOCAL_CREATURE_AFFIXES_ADDON_FOLDER.toc").isFile) {
         "Could not install $LOCAL_CREATURE_AFFIXES_ADDON_FOLDER into ${addOns.path}."
+    }
+    FileUtils.copy(context, LOCAL_INVASION_ADDON, File(addOns, LOCAL_INVASION_ADDON_FOLDER))
+    check(File(addOns, "$LOCAL_INVASION_ADDON_FOLDER/$LOCAL_INVASION_ADDON_FOLDER.toc").isFile) {
+        "Could not install $LOCAL_INVASION_ADDON_FOLDER into ${addOns.path}."
+    }
+    FileUtils.copy(context, LOCAL_DUNGEON_MAPS_ADDON, File(addOns, LOCAL_DUNGEON_MAPS_ADDON_FOLDER))
+    check(File(addOns, "$LOCAL_DUNGEON_MAPS_ADDON_FOLDER/$LOCAL_DUNGEON_MAPS_ADDON_FOLDER.toc").isFile) {
+        "Could not install $LOCAL_DUNGEON_MAPS_ADDON_FOLDER into ${addOns.path}."
     }
     RETIRED_ADDONS.forEach { name ->
         File(addOns, name).deleteRecursively()

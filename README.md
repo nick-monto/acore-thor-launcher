@@ -74,6 +74,20 @@ of a Blizzard realm. Six things change for that flavor:
   a client cannot see: the 1..100 roll each rune carries, which scales the word and lives in the
   characters database. `/rw` toggles the panel and lists the commands.
 
+  **Invasion**, the add-on in `app/src/main/assets/invasion`, is the client half of the realm's
+  `mod-faction-invasion`. The server sends one `INVS` line when a themed wave starts in the zone
+  the player is in and one when it ends; the add-on prints the alert, draws the event circle on the
+  zone's world map from the event's `WorldMapArea` bounds and puts an edge arrow with a distance on
+  the minimap. `/invasion` jumps the world map to the event zone. It ships no DBC table: the start line
+  carries the four world bounds, so the circle and the arrow use the same transform the client uses
+  for its own map pins.
+
+  **DungeonMaps**, the add-on in `app/src/main/assets/dungeonmaps`, is the client tooltip half of the
+  realm's `mod-dungeon-maps`. The map and return items borrow a stock Hearthstone-cast spell so the
+  client plays the cast bar and animation without a `Spell.dbc` patch; this add-on replaces the stock
+  Hearthstone tooltip text with the dungeon-map use line and description and reserves space for future
+  map modifier lines. It needs the item entries in the local client `Item.dbc` patch for their icons.
+
   Shift and control sit on the triggers, where ConsolePort expects its two modifiers, so L2+R1 is
   ConsolePort's "shift + right shoulder", and the shoulders themselves keep ConsolePort's default
   actions (action buttons 4 and 5, shift for target nearest enemy). The right stick drives the pointer
