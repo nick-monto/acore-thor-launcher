@@ -88,6 +88,98 @@ HookTooltip(ItemRefTooltip)
 
 local ADDON_PREFIX = "DMAP"
 
+local trackerFrame
+local trackerLines = {}
+
+local function SplitTabs(text)
+    local parts = {}
+    for part in string.gmatch(text .. "\t", "(.-)\t") do
+        table.insert(parts, part)
+    end
+    return parts
+end
+
+local function CreateTrackerFrame()
+    if trackerFrame then
+        return trackerFrame
+    end
+
+    trackerFrame = CreateFrame("Frame", "DungeonMapsTrackerFrame", UIParent)
+    trackerFrame:SetWidth(280)
+    trackerFrame:SetHeight(60)
+    trackerFrame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -30, -120)
+    trackerFrame:SetFrameStrata("MEDIUM")
+    trackerFrame:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+        tile = true,
+        tileSize = 32,
+        edgeSize = 32,
+        insets = { left = 8, right = 8, top = 8, bottom = 8 },
+    })
+    trackerFrame:SetBackdropColor(0, 0, 0, 0.75)
+
+    trackerFrame.title = trackerFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    trackerFrame.title:SetPoint("TOPLEFT", trackerFrame, "TOPLEFT", 12, -10)
+    trackerFrame.title:SetWidth(256)
+    trackerFrame.title:SetJustifyH("LEFT")
+    trackerFrame.title:SetText("")
+
+    trackerFrame:Hide()
+    return trackerFrame
+end
+
+local function HideTracker()
+    if trackerFrame then
+        trackerFrame:Hide()
+    end
+end
+
+local function UpdateTracker(payload)
+    local parts = SplitTabs(payload)
+    if #parts < 3 or parts[1] ~= "tracker" then
+        return
+    end
+
+    local frame = CreateTrackerFrame()
+    local title = parts[2] or "Dungeon Map"
+    local progress = parts[3] or ""
+    if progress ~= "" then
+        frame.title:SetText(title .. " (" .. progress .. ")")
+    else
+        frame.title:SetText(title)
+    end
+
+    local count = 0
+    for i = 4, #parts do
+        local name, state = parts[i]:match("^(.-)|([01])$")
+        if name then
+            count = count + 1
+            local line = trackerLines[count]
+            if not line then
+                line = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                line:SetWidth(256)
+                line:SetJustifyH("LEFT")
+                trackerLines[count] = line
+            end
+            line:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -34 - (count - 1) * 16)
+            if state == "1" then
+                line:SetText("|cff00ff00[X]|r " .. name)
+            else
+                line:SetText("|cffffffff[ ]|r " .. name)
+            end
+            line:Show()
+        end
+    end
+
+    for i = count + 1, #trackerLines do
+        trackerLines[i]:Hide()
+    end
+
+    frame:SetHeight(44 + math.max(count, 1) * 16)
+    frame:Show()
+end
+
 local roleFrame
 local function CreateRoleFrame()
     if roleFrame then
@@ -165,5 +257,9 @@ frame:SetScript("OnEvent", function(_, event, prefix, message, _, target)
         ShowRoleMenu()
     elseif message == "close" then
         HideRoleMenu()
+    elseif message == "tracker_clear" then
+        HideTracker()
+    elseif type(message) == "string" and message:sub(1, 8) == "tracker\t" then
+        UpdateTracker(message)
     end
 end)
