@@ -105,23 +105,37 @@ local function CreateTrackerFrame()
     end
 
     trackerFrame = CreateFrame("Frame", "DungeonMapsTrackerFrame", UIParent)
-    trackerFrame:SetWidth(280)
+    trackerFrame:SetWidth(250)
     trackerFrame:SetHeight(60)
-    trackerFrame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -30, -120)
+    if Minimap then
+        trackerFrame:SetPoint("TOPRIGHT", Minimap, "TOPLEFT", -8, 0)
+    else
+        trackerFrame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -30, -120)
+    end
+    trackerFrame:SetClampedToScreen(true)
+    trackerFrame:SetMovable(true)
+    trackerFrame:EnableMouse(true)
+    trackerFrame:RegisterForDrag("LeftButton")
+    trackerFrame:SetScript("OnDragStart", function(self)
+        self:StartMoving()
+    end)
+    trackerFrame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+    end)
     trackerFrame:SetFrameStrata("MEDIUM")
     trackerFrame:SetBackdrop({
         bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
         edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
         tile = true,
-        tileSize = 32,
-        edgeSize = 32,
-        insets = { left = 8, right = 8, top = 8, bottom = 8 },
+        tileSize = 16,
+        edgeSize = 16,
+        insets = { left = 6, right = 6, top = 6, bottom = 6 },
     })
-    trackerFrame:SetBackdropColor(0, 0, 0, 0.75)
+    trackerFrame:SetBackdropColor(0, 0, 0, 0.65)
 
-    trackerFrame.title = trackerFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    trackerFrame.title:SetPoint("TOPLEFT", trackerFrame, "TOPLEFT", 12, -10)
-    trackerFrame.title:SetWidth(256)
+    trackerFrame.title = trackerFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    trackerFrame.title:SetPoint("TOPLEFT", trackerFrame, "TOPLEFT", 10, -8)
+    trackerFrame.title:SetWidth(230)
     trackerFrame.title:SetJustifyH("LEFT")
     trackerFrame.title:SetText("")
 
@@ -158,11 +172,11 @@ local function UpdateTracker(payload)
             local line = trackerLines[count]
             if not line then
                 line = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                line:SetWidth(256)
+                line:SetWidth(230)
                 line:SetJustifyH("LEFT")
                 trackerLines[count] = line
             end
-            line:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -34 - (count - 1) * 16)
+            line:SetPoint("TOPLEFT", frame, "TOPLEFT", 10, -28 - (count - 1) * 16)
             if state == "1" then
                 line:SetText("|cff00ff00[X]|r " .. name)
             else
@@ -176,7 +190,7 @@ local function UpdateTracker(payload)
         trackerLines[i]:Hide()
     end
 
-    frame:SetHeight(44 + math.max(count, 1) * 16)
+    frame:SetHeight(36 + math.max(count, 1) * 16)
     frame:Show()
 end
 
