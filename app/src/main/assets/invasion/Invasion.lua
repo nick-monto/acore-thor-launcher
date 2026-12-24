@@ -794,7 +794,6 @@ frame:SetScript("OnEvent", function(self, eventName, prefix, message, _, target)
                 placeChestOnWorldMap()
             end)
         end
-        SendAddonMessage(PREFIX, "hello", "WHISPER", UnitName("player"))
     elseif eventName == "PLAYER_ENTERING_WORLD" then
         if not announcedLogin then
             announcedLogin = true
