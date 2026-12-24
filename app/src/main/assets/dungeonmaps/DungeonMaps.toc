@@ -1,7 +1,7 @@
 ## Interface: 30300
 ## Title: DungeonMaps
-## Version: 0.3.1
-## Notes: Client half of mod-dungeon-maps: replaces the stock Hearthstone tooltip text on dungeon-map items and provides room for map modifier lines.
+## Version: 0.4.0
+## Notes: Client half of mod-dungeon-maps: rebuilds dungeon-map tooltips and tracks rolled map modifiers, run time, and boss progress.
 ## Author: Wrath of the Skate King
 ## X-Category: Interface Enhancements
 
