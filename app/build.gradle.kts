@@ -58,8 +58,8 @@ android {
         manifestPlaceholders["screenOrientation"] = "unspecified"
         buildConfigField("boolean", "XR_BUILD", "false")
 
-        versionCode = 293
-        versionName = "2.7.1c"
+        versionCode = 294
+        versionName = "2.7.1d"
 
         buildConfigField("boolean", "GOLD", "false")
         val iconValue = "@mipmap/ic_launcher"
