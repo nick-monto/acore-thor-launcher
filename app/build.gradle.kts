@@ -59,7 +59,7 @@ android {
         buildConfigField("boolean", "XR_BUILD", "false")
 
         versionCode = 294
-        versionName = "2.7.1d"
+        versionName = "2.7.1l"
 
         buildConfigField("boolean", "GOLD", "false")
         val iconValue = "@mipmap/ic_launcher"

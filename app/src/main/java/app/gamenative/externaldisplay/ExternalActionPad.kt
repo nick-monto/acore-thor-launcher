@@ -47,6 +47,12 @@ class ExternalActionPad(
     private var currentPage = 0
     private val pageTabs = mutableListOf<TextView>()
     private var settingsVersion = 0
+    // Edit layout mode: buttons are changed right on the pad, and send no keys while it is on.
+    private var editing = false
+    private var editSelected: String? = null
+    private var resetArmed = false
+    private lateinit var bodyFrame: FrameLayout
+    private var editStrip: View? = null
     private val heldModifiers = mutableSetOf<XKeycode>()
     private val lockedModifiers = mutableSetOf<XKeycode>()
     // Each modifier can have a button on the pad and one on the trackpad; both follow the same state.
@@ -87,6 +93,13 @@ class ExternalActionPad(
             onSuspendModifiers = { suspendModifiers() },
             onResumeModifiers = { resumeModifiers(it) },
             initialPage = currentPage,
+            editing = editing,
+            onEditSelect = { label, view -> selectForEdit(label, view) },
+            onEditUnhide = { label ->
+                PadSettings.setHidden(label, false)
+                rebuildEditing(null)
+            },
+            onEditReordered = { rebuildEditing(null) },
         ).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
@@ -185,9 +198,10 @@ class ExternalActionPad(
         settingsView = ExternalPadSettingsView(context, theme).apply {
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             visibility = View.GONE
+            onEditLayout = { startEditing() }
         }
 
-        val header = LinearLayout(context).apply {
+        val header = if (editing) buildEditHeader() else LinearLayout(context).apply {
             headerView = this
             orientation = HORIZONTAL
             // The two header buttons sit on a faint gold backing, like the button groups below.
@@ -197,7 +211,13 @@ class ExternalActionPad(
                 // Only 1 dp on the side facing the body: the pad's panels bring 3 dp of their own, and the
                 // trackpad has a 3 dp top margin, so everything sits 4 dp from the tab bar.
                 val gap = (1 * density).toInt()
-                if (PadSettings.int(PadSettings.TAB_POS) == 1) setMargins(side, gap, side, side / 2) else setMargins(side, side / 2, side, gap)
+                val inset = (4 * density).toInt()
+                if (PadSettings.bool(PadSettings.SIDE_BY_SIDE)) {
+                    // Side by side: the three buttons sit at the top of the pad's right column, 8 dp (the bar's padding)
+                    // plus 3 dp (the mode row's) from the top. This header always goes on top and puts its buttons at
+                    // exactly that spot, so they do not move at all when the trackpad, keyboard or settings open.
+                    setMargins(side, side + m3() - inset, side, gap)
+                } else if (PadSettings.int(PadSettings.TAB_POS) == 1) setMargins(side, gap, side, side / 2) else setMargins(side, side / 2, side, gap)
             }
             val inset = (4 * density).toInt()
             setPadding(inset, inset, inset, inset)
@@ -217,18 +237,27 @@ class ExternalActionPad(
                 // The empty space where the tabs would be names the screen that is open.
                 modeTitle = pageTab("") {}.apply {
                     isClickable = false
-                    background = theme.buttonBackground(density, 12f, true, muted = true)
-                    setTextColor(theme.textPressed)
+                    // A plain label, not a lit button: it only names the screen that is open.
+                    background = theme.buttonBackground(density, 12f, active = false, muted = true)
+                    setTextColor(theme.text)
                 }
                 // The title sits over the page area and the buttons over the right column, so the buttons keep
                 // exactly the size they have on the pad.
                 setPadding(0, inset, 0, inset)
-                modeTitle.layoutParams = LayoutParams(0, (44 * density).toInt(), ExternalActionBarView.pageWeightNow()).apply { setMargins(m3(), 0, m3(), 0) }
+                // The title's own margins go inside a holder, so they do not change how the width is shared: the
+                // pad splits it by weight with no margins, and the buttons must land on exactly the same spot.
+                val titleHolder = FrameLayout(context).apply {
+                    layoutParams = LayoutParams(0, (44 * density).toInt(), ExternalActionBarView.pageWeightNow())
+                }
+                modeTitle.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                    setMargins(m3(), 0, m3(), 0)
+                }
+                titleHolder.addView(modeTitle)
                 headerModes = LinearLayout(context).apply {
                     orientation = HORIZONTAL
                     layoutParams = LayoutParams(0, (44 * density).toInt(), 1f)
                 }
-                if (PadSettings.bool(PadSettings.SWAP_SIDES)) { addView(headerModes); addView(modeTitle) } else { addView(modeTitle); addView(headerModes) }
+                if (PadSettings.bool(PadSettings.SWAP_SIDES)) { addView(headerModes); addView(titleHolder) } else { addView(titleHolder); addView(headerModes) }
             } else if (PadSettings.bool(PadSettings.SWAP_TABS)) {
                 // "Swap sides (tabs on the right)" puts the three mode buttons first.
                 modeButtons.forEach { addView(it) }
@@ -263,6 +292,7 @@ class ExternalActionPad(
         textEntryPanel = buildTextEntryPanel()
         settingsView.onRequestText = { prompt, initial, max, done -> openTextEntry(prompt, initial, max, done) }
         val body = FrameLayout(context).apply {
+            bodyFrame = this
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             addView(padView)
             addView(trackpadPanel)
@@ -270,7 +300,7 @@ class ExternalActionPad(
             addView(settingsView)
             addView(textEntryPanel)
         }
-        if (PadSettings.bool(PadSettings.SIDE_BY_SIDE)) {
+        if (PadSettings.bool(PadSettings.SIDE_BY_SIDE) && !editing) {
             // The same three buttons, in a row at the top of the pad's right column (see [updateModeButtons]).
             padModeRow = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -279,7 +309,7 @@ class ExternalActionPad(
             }
             padView.setModeRow(padModeRow)
         }
-        if (PadSettings.int(PadSettings.TAB_POS) == 1) {
+        if (PadSettings.int(PadSettings.TAB_POS) == 1 && !PadSettings.bool(PadSettings.SIDE_BY_SIDE)) {
             addView(body)
             addView(header)
         } else {
@@ -291,6 +321,226 @@ class ExternalActionPad(
 
     private fun m3() = (3 * density).toInt()
 
+    // ---- Edit layout mode ----
+
+    private fun startEditing() {
+        editing = true
+        editSelected = null
+        resetArmed = false
+        buildUi()
+    }
+
+    private fun stopEditing() {
+        editing = false
+        editSelected = null
+        resetArmed = false
+        buildUi()
+    }
+
+    /** Rebuilds the pad after an edit, keeping edit mode and the selected button (and its strip) in place. */
+    private fun rebuildEditing(select: String?) {
+        editSelected = select
+        buildUi()
+        if (select != null) {
+            bodyFrame.post {
+                padView.findEditView(select)?.let {
+                    padView.markSelected(select)
+                    showEditStrip(select, it)
+                }
+            }
+        }
+    }
+
+    private fun editChip(text: String, active: Boolean = false, widthDp: Int = 0, onClick: () -> Unit) = TextView(context).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        textSize = 13f
+        typeface = theme.typeface
+        maxLines = 1
+        setTextColor(if (active) theme.textPressed else theme.text)
+        background = theme.buttonBackground(density, 10f, active, muted = !active, pressable = true)
+        val m = (3 * density).toInt()
+        layoutParams = if (widthDp > 0) LayoutParams((widthDp * density).toInt(), (40 * density).toInt()).apply { setMargins(m, 0, m, 0) }
+        else LayoutParams(0, (40 * density).toInt(), 1f).apply { setMargins(m, 0, m, 0) }
+        setOnClickListener { PadSettings.haptic(this); onClick() }
+    }
+
+    /** The header in edit mode: the page tabs (when there are any), then Reset and Done. */
+    private fun buildEditHeader(): LinearLayout = LinearLayout(context).apply {
+        headerView = this
+        orientation = HORIZONTAL
+        background = theme.groupBackground(density, strong = false)
+        val side = (8 * density).toInt()
+        layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            val gap = (1 * density).toInt()
+            if (PadSettings.int(PadSettings.TAB_POS) == 1) setMargins(side, gap, side, side / 2) else setMargins(side, side / 2, side, gap)
+        }
+        val inset = (4 * density).toInt()
+        setPadding(inset, inset, inset, inset)
+        gravity = Gravity.CENTER_VERTICAL
+        pageTabs.clear()
+        if (PadSettings.bool(PadSettings.SIDE_BY_SIDE)) {
+            addView(
+                TextView(context).apply {
+                    text = "Editing layout"
+                    textSize = 15f
+                    typeface = theme.typeface
+                    setTextColor(theme.text)
+                    setPadding((8 * density).toInt(), 0, 0, 0)
+                    layoutParams = LayoutParams(0, (44 * density).toInt(), 1f)
+                    gravity = Gravity.CENTER_VERTICAL
+                },
+            )
+        } else {
+            ExternalActionBarView.PAGE_TITLES.forEachIndexed { i, title -> pageTabs.add(pageTab(title) { selectPage(i) }) }
+            pageTabs.forEach { addView(it) }
+        }
+        addView(
+            editChip(if (resetArmed) "Sure?" else "Reset", widthDp = 64) {
+                if (!resetArmed) {
+                    resetArmed = true
+                    buildUi()
+                } else {
+                    PadSettings.clearOrder()
+                    PadSettings.clearHidden()
+                    resetArmed = false
+                    editSelected = null
+                    buildUi()
+                }
+            },
+        )
+        addView(editChip("Done", active = true, widthDp = 64) { stopEditing() })
+    }
+
+    private fun hideEditStrip() {
+        editStrip?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        editStrip = null
+    }
+
+    private fun selectForEdit(label: String, anchor: View) {
+        editSelected = label
+        padView.markSelected(label)
+        showEditStrip(label, anchor)
+    }
+
+    /** The small action strip for a selected button: rename, remap, hide and a row of colors. */
+    private fun showEditStrip(label: String, anchor: View) {
+        hideEditStrip()
+        val pad = (8 * density).toInt()
+        val strip = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = theme.buttonBackground(density, 12f, active = false, raised = true)
+            setPadding(pad, pad, pad, pad)
+            // Taps on the strip itself must not fall through to the buttons behind it.
+            isClickable = true
+            addView(
+                LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(
+                        TextView(context).apply {
+                            val sends = settingsView.sendsText(label)
+                            text = PadSettings.displayName(label).replace("\n", " ") + if (sends.isNotEmpty()) "   sends $sends" else ""
+                            textSize = 14f
+                            typeface = theme.typeface
+                            setTextColor(theme.textPressed)
+                            maxLines = 1
+                            layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        },
+                    )
+                    addView(
+                        TextView(context).apply {
+                            text = "\u2715"
+                            textSize = 16f
+                            gravity = Gravity.CENTER
+                            setTextColor(theme.text)
+                            background = theme.buttonBackground(density, 8f, active = false, muted = true)
+                            layoutParams = LayoutParams((36 * density).toInt(), (32 * density).toInt())
+                            setOnClickListener {
+                                editSelected = null
+                                padView.markSelected(null)
+                                hideEditStrip()
+                            }
+                        },
+                    )
+                },
+            )
+            val canHide = ExternalActionBarView.groupOf(label) in ExternalActionBarView.PAGE_IDS
+            addView(
+                LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    val top = (6 * density).toInt()
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = top }
+                    addView(
+                        editChip("Rename", active = PadSettings.renamed(label) != null) {
+                            hideEditStrip()
+                            openTextEntry("Name for \"$label\"", PadSettings.renamed(label) ?: "", Int.MAX_VALUE) { text ->
+                                PadSettings.setRename(label, text)
+                                rebuildEditing(label)
+                            }
+                        },
+                    )
+                    addView(
+                        editChip("Remap", active = PadSettings.remapped(label) != null) {
+                            hideEditStrip()
+                            setSettings(true)
+                            settingsView.openButtonEditor(label) {
+                                setSettings(false)
+                                bodyFrame.post {
+                                    padView.findEditView(label)?.let {
+                                        padView.markSelected(label)
+                                        showEditStrip(label, it)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    if (canHide) {
+                        addView(
+                            editChip("Hide") {
+                                PadSettings.setHidden(label, true)
+                                rebuildEditing(null)
+                            },
+                        )
+                    }
+                },
+            )
+            addView(
+                LinearLayout(context).apply {
+                    orientation = HORIZONTAL
+                    val top = (6 * density).toInt()
+                    layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (34 * density).toInt()).apply { topMargin = top }
+                    val current = PadSettings.colorOf(label)
+                    fun swatch(color: Int?) = View(context).apply {
+                        val m = (3 * density).toInt()
+                        layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { setMargins(m, 0, m, 0) }
+                        background = theme.buttonBackground(density, 8f, active = false, emphasized = current == color, accent = color)
+                        contentDescription = if (color == null) "Default color" else "Color"
+                        setOnClickListener {
+                            PadSettings.setColor(listOf(label), color)
+                            rebuildEditing(label)
+                        }
+                    }
+                    addView(swatch(null))
+                    settingsView.colorChoices().forEach { addView(swatch(it)) }
+                },
+            )
+        }
+        // The strip goes to whichever half of the pad the selected button is not in.
+        val here = IntArray(2)
+        val body = IntArray(2)
+        anchor.getLocationInWindow(here)
+        bodyFrame.getLocationInWindow(body)
+        val inLowerHalf = (here[1] - body[1] + anchor.height / 2) > bodyFrame.height / 2
+        val margin = (8 * density).toInt()
+        strip.layoutParams = FrameLayout.LayoutParams((300 * density).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = (if (inLowerHalf) Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL
+            setMargins(margin, margin, margin, margin)
+        }
+        bodyFrame.addView(strip)
+        editStrip = strip
+    }
+
     private lateinit var headerView: LinearLayout
     private lateinit var modeTitle: TextView
     private lateinit var headerModes: LinearLayout
@@ -301,7 +551,7 @@ class ExternalActionPad(
      * settings open the pad is hidden, so they move up into the header, which shows just then.
      */
     private fun updateModeButtons() {
-        if (!PadSettings.bool(PadSettings.SIDE_BY_SIDE) || !::padModeRow.isInitialized) return
+        if (editing || !PadSettings.bool(PadSettings.SIDE_BY_SIDE) || !::padModeRow.isInitialized) return
         val onPad = padView.visibility == View.VISIBLE
         val target: ViewGroup = if (onPad) padModeRow else headerModes
         listOf(settingsButton, trackpadButton, keyboardButton).forEach { b ->
@@ -349,7 +599,7 @@ class ExternalActionPad(
         val mainVisible = padView.visibility == View.VISIBLE
         pageTabs.forEachIndexed { i, tab ->
             val active = mainVisible && i == currentPage && !PadSettings.bool(PadSettings.SIDE_BY_SIDE)
-            tab.background = theme.buttonBackground(density, 12f, active, muted = true)
+            tab.background = theme.buttonBackground(density, 12f, active, muted = true, pressable = true)
             tab.setTextColor(if (active) theme.textPressed else theme.text)
         }
     }
@@ -470,7 +720,7 @@ class ExternalActionPad(
                 val locked = key in lockedModifiers
                 // A glow color chosen for this modifier also becomes the color of its button.
                 val accent = glowSettingFor(key)?.let { PadSettings.glowColor(it) }
-                background = theme.buttonBackground(density, 12f, active, emphasized = locked, muted = true, accent = accent)
+                background = theme.buttonBackground(density, 12f, active, emphasized = locked, muted = true, accent = accent, pressable = true)
                 setTextColor(if (active) theme.textPressed else accent ?: theme.text)
                 refreshGlow()
             }
@@ -560,7 +810,7 @@ class ExternalActionPad(
                 // A held button must survive quick trackpad touches, which would otherwise count as taps.
                 if (locked) lockedMouseButtons.add(label) else lockedMouseButtons.remove(label)
                 trackpadView.setTapClicksSuppressed(lockedMouseButtons.isNotEmpty())
-                background = theme.buttonBackground(density, 12f, pressed || locked, emphasized = locked)
+                background = theme.buttonBackground(density, 12f, pressed || locked, emphasized = locked, flash = pressed)
                 setTextColor(if (pressed || locked) theme.textPressed else theme.text)
             }
             // Always go through the X pointer, which keeps its own record of the button and forwards to the Wine
@@ -827,7 +1077,7 @@ class ExternalActionPad(
     }
 
     private fun styleButton(button: ImageButton, active: Boolean) {
-        button.background = theme.buttonBackground(density, 12f, active, muted = true)
+        button.background = theme.buttonBackground(density, 12f, active, muted = true, pressable = true)
         button.setColorFilter(if (active) theme.textPressed else theme.text)
     }
 }

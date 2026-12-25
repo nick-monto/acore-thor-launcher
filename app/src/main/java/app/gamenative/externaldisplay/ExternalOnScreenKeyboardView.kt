@@ -253,7 +253,7 @@ class ExternalOnScreenKeyboardView(
                 setOnTouchListener { view, event ->
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         // Same tap feedback as the pad buttons.
-                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        PadSettings.haptic(view)
                     }
                     handleKeyTouch(spec, event, this)
                     false
@@ -296,6 +296,7 @@ class ExternalOnScreenKeyboardView(
                 setTextSize(26f)
                 typeface = theme.typeface
                 background = theme.buttonBackground(density, 10f, active = true)
+                alpha = PadSettings.int(PadSettings.KB_POPUP_ALPHA) / 100f
             }
             val popup = PopupWindow(text, w, h, false).apply {
                 isTouchable = false
@@ -547,7 +548,7 @@ class ExternalOnScreenKeyboardView(
         val face = if (highlight) theme.buttonBackground(density, 8f, active = true, emphasized = strong, edgeLevel = edge)
         else theme.buttonBackground(density, 8f, active = false, edgeLevel = edge)
         return StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), theme.buttonBackground(density, 8f, active = true))
+            addState(intArrayOf(android.R.attr.state_pressed), theme.buttonBackground(density, 8f, active = true, flash = true))
             addState(intArrayOf(), face)
         }
     }

@@ -39,6 +39,13 @@ class ExternalActionBarView(
     private val onChatTyping: () -> Unit = {},
     /** The page shown first (index into the pages). */
     initialPage: Int = 0,
+    /** Edit mode: a tap selects a button (for the pad's edit strip) instead of sending its key. */
+    private val editing: Boolean = false,
+    private val onEditSelect: (String, View) -> Unit = { _, _ -> },
+    /** Edit mode: a hidden button's card was tapped, so it should come back. */
+    private val onEditUnhide: (String) -> Unit = {},
+    /** Edit mode: a button or panel was dragged to a new place and the new order is saved, so the pad should be rebuilt. */
+    private val onEditReordered: () -> Unit = {},
 ) : LinearLayout(context) {
 
     /**
@@ -69,6 +76,277 @@ class ExternalActionBarView(
     }
 
     private val pageHost: LinearLayout
+
+    /** Edit mode: each button's resting and selected look, by label. */
+    private class EditView(val view: View, val normal: android.graphics.drawable.Drawable?, val selected: android.graphics.drawable.Drawable)
+
+    private val editViews = mutableMapOf<String, EditView>()
+
+    /** The right column's panels by name (see [PANEL_LABELS]), for dragging them in edit mode. */
+    private val panelViews = mutableMapOf<String, LinearLayout>()
+
+    /** Edit mode: lights up the button [label] as the selected one, or none when null. */
+    fun markSelected(label: String?) {
+        editViews.forEach { (l, e) -> e.view.background = if (l == label) e.selected else e.normal }
+    }
+
+    /** Edit mode: the button [label]'s view, if it is on the pad right now. */
+    fun findEditView(label: String): View? = editViews[label]?.view?.takeIf { it.isAttachedToWindow }
+
+    /** A dashed outline drawn over each button in edit mode. */
+    private fun editOutline(): android.graphics.drawable.Drawable {
+        val dashed = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(10).toFloat()
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke(dp(1), (theme.borderBright and 0x00FFFFFF) or (0x99 shl 24), dp(4).toFloat(), dp(3).toFloat())
+        }
+        return android.graphics.drawable.InsetDrawable(dashed, dp(4))
+    }
+
+    /** Edit mode: a dashed card standing in for a hidden button. Tapping it brings the button back. */
+    private fun ghostCard(slot: Slot): View = TextView(context).apply {
+        text = "+ " + PadSettings.displayName(slot.label).replace("\n", " ")
+        gravity = Gravity.CENTER
+        setTextColor(theme.text)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * PadSettings.labelScale)
+        typeface = theme.typeface
+        maxLines = 1
+        // A normal button face, faded: it is there to be tapped back in.
+        background = theme.buttonBackground(resources.displayMetrics.density, 10f, active = false, muted = true)
+        alpha = 0.55f
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.6f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+        setOnClickListener { onEditUnhide(slot.label) }
+    }
+
+    private fun hiddenSlots(id: String, slots: List<Slot>): List<Slot> = orderedSlots(id, slots).filter { PadSettings.isHidden(it.label) }
+
+    // Edit mode drag: a picture of the button follows the finger over everything else (so nothing clips it),
+    // and the button it would land on lights up. Dropping saves the new order.
+    private var dragLabel: String? = null
+    private var dragView: View? = null
+    private var dragGhost: android.graphics.drawable.BitmapDrawable? = null
+    private var dragTarget: String? = null
+    private var dragDownX = 0f
+    private var dragDownY = 0f
+    private var dragOffX = 0f
+    private var dragOffY = 0f
+
+    private fun editTouch(view: View, event: MotionEvent, slot: Slot): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                view.isPressed = true
+                dragDownX = event.rawX
+                dragDownY = event.rawY
+                dragOffX = event.x
+                dragOffY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragLabel == null) {
+                    val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                    if (kotlin.math.abs(event.rawX - dragDownX) > slop || kotlin.math.abs(event.rawY - dragDownY) > slop) startDrag(view, slot.label)
+                }
+                if (dragLabel != null) moveDrag(event.rawX, event.rawY)
+            }
+            MotionEvent.ACTION_UP -> {
+                view.isPressed = false
+                if (dragLabel != null) {
+                    finishDrag(commit = true)
+                } else if (event.x in 0f..view.width.toFloat() && event.y in 0f..view.height.toFloat()) {
+                    PadSettings.haptic(view)
+                    onEditSelect(slot.label, view)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                view.isPressed = false
+                if (dragLabel != null) finishDrag(commit = false)
+            }
+        }
+        return true
+    }
+
+    private fun startDrag(view: View, label: String) {
+        view.parent?.requestDisallowInterceptTouchEvent(true)
+        view.isPressed = false
+        dragLabel = label
+        dragView = view
+        dragTarget = null
+        if (view.width > 0 && view.height > 0) {
+            val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            view.draw(android.graphics.Canvas(bitmap))
+            dragGhost = android.graphics.drawable.BitmapDrawable(resources, bitmap).also {
+                it.alpha = 225
+                overlay.add(it)
+            }
+        }
+        view.alpha = 0.3f
+        PadSettings.haptic(view)
+    }
+
+    private fun moveDrag(rawX: Float, rawY: Float) {
+        val bar = IntArray(2)
+        getLocationOnScreen(bar)
+        dragGhost?.let {
+            val w = it.bitmap.width
+            val h = it.bitmap.height
+            val left = (rawX - bar[0] - dragOffX).toInt()
+            val top = (rawY - bar[1] - dragOffY).toInt()
+            it.setBounds(left, top, left + w, top + h)
+            invalidate()
+        }
+        val target = dragTargetAt(rawX, rawY)
+        if (target != dragTarget) {
+            dragTarget = target
+            editViews.forEach { (l, e) -> e.view.background = if (l == target) e.selected else e.normal }
+        }
+    }
+
+    /** The button of the dragged one's group whose center is nearest the finger. */
+    private fun dragTargetAt(rawX: Float, rawY: Float): String? {
+        val label = dragLabel ?: return null
+        val group = groupOf(label) ?: return null
+        var best: String? = null
+        var bestDistance = Float.MAX_VALUE
+        val at = IntArray(2)
+        editViews.forEach { (l, e) ->
+            if (l == label || !e.view.isShown || groupOf(l) != group) return@forEach
+            e.view.getLocationOnScreen(at)
+            val distance = kotlin.math.hypot(rawX - (at[0] + e.view.width / 2f), rawY - (at[1] + e.view.height / 2f))
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = l
+            }
+        }
+        return best
+    }
+
+    private fun finishDrag(commit: Boolean) {
+        val label = dragLabel
+        val target = dragTarget
+        dragGhost?.let { overlay.remove(it) }
+        dragView?.alpha = 1f
+        dragGhost = null
+        dragView = null
+        dragLabel = null
+        dragTarget = null
+        markSelected(null)
+        if (!commit || label == null || target == null) return
+        val group = groupOf(label) ?: return
+        val list = PadSettings.ordered(group, defaultLabels(group)).toMutableList()
+        val from = list.indexOf(label)
+        val to = list.indexOf(target)
+        if (from < 0 || to < 0 || from == to) return
+        list.removeAt(from)
+        list.add(to, label)
+        PadSettings.setOrder(group, list)
+        onEditReordered()
+    }
+
+    // Edit mode: each right-column panel has a thin handle strip at its top; dragging it moves the whole panel.
+    private var panelDragLabel: String? = null
+    private var panelDragView: View? = null
+    private var panelGhost: android.graphics.drawable.BitmapDrawable? = null
+    private var panelTarget: String? = null
+    private var panelDownY = 0f
+    private var panelOffY = 0f
+
+    private fun panelHandle(label: String): View = TextView(context).apply {
+        text = "≡  $label  ≡"
+        gravity = Gravity.CENTER
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        typeface = theme.typeface
+        setTextColor(theme.borderBright)
+        background = theme.buttonBackground(resources.displayMetrics.density, 8f, active = false, muted = true)
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(16)).apply { setMargins(dp(3), dp(1), dp(3), dp(1)) }
+        setOnTouchListener { view, event -> panelTouch(view, event, label) }
+    }
+
+    private fun panelTouch(handle: View, event: MotionEvent, label: String): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> panelDownY = event.rawY
+            MotionEvent.ACTION_MOVE -> {
+                if (panelDragLabel == null) {
+                    val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                    if (kotlin.math.abs(event.rawY - panelDownY) > slop) startPanelDrag(handle, label)
+                }
+                if (panelDragLabel != null) movePanelDrag(event.rawY)
+            }
+            MotionEvent.ACTION_UP -> if (panelDragLabel != null) finishPanelDrag(commit = true)
+            MotionEvent.ACTION_CANCEL -> if (panelDragLabel != null) finishPanelDrag(commit = false)
+        }
+        return true
+    }
+
+    private fun startPanelDrag(handle: View, label: String) {
+        val panel = panelViews[label] ?: return
+        if (panel.width <= 0 || panel.height <= 0) return
+        handle.parent?.requestDisallowInterceptTouchEvent(true)
+        val at = IntArray(2)
+        panel.getLocationOnScreen(at)
+        panelOffY = panelDownY - at[1]
+        val bitmap = android.graphics.Bitmap.createBitmap(panel.width, panel.height, android.graphics.Bitmap.Config.ARGB_8888)
+        panel.draw(android.graphics.Canvas(bitmap))
+        panelGhost = android.graphics.drawable.BitmapDrawable(resources, bitmap).also {
+            it.alpha = 225
+            overlay.add(it)
+        }
+        panel.alpha = 0.3f
+        panelDragLabel = label
+        panelDragView = panel
+        panelTarget = null
+        PadSettings.haptic(handle)
+    }
+
+    private fun movePanelDrag(rawY: Float) {
+        val label = panelDragLabel ?: return
+        val panel = panelDragView ?: return
+        val bar = IntArray(2)
+        getLocationOnScreen(bar)
+        val at = IntArray(2)
+        panel.getLocationOnScreen(at)
+        panelGhost?.let {
+            val top = (rawY - bar[1] - panelOffY).toInt()
+            val left = at[0] - bar[0]
+            it.setBounds(left, top, left + it.bitmap.width, top + it.bitmap.height)
+            invalidate()
+        }
+        // The panel whose middle is nearest the middle of the dragged one is where it would land.
+        val middle = rawY - panelOffY + panel.height / 2f
+        var best: String? = null
+        var bestDistance = Float.MAX_VALUE
+        panelViews.forEach { (l, v) ->
+            if (l == label || !v.isShown) return@forEach
+            v.getLocationOnScreen(at)
+            val distance = kotlin.math.abs(middle - (at[1] + v.height / 2f))
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = l
+            }
+        }
+        if (best != panelTarget) {
+            panelTarget = best
+            panelViews.forEach { (l, v) -> if (l != label) v.alpha = if (l == best) 0.55f else 1f }
+        }
+    }
+
+    private fun finishPanelDrag(commit: Boolean) {
+        val label = panelDragLabel
+        val target = panelTarget
+        panelGhost?.let { overlay.remove(it) }
+        panelViews.values.forEach { it.alpha = 1f }
+        panelGhost = null
+        panelDragView = null
+        panelDragLabel = null
+        panelTarget = null
+        if (!commit || label == null || target == null) return
+        val list = PadSettings.ordered(PANELS, PANEL_LABELS).toMutableList()
+        val from = list.indexOf(label)
+        val to = list.indexOf(target)
+        if (from < 0 || to < 0 || from == to) return
+        list.removeAt(from)
+        list.add(to, label)
+        PadSettings.setOrder(PANELS, list)
+        onEditReordered()
+    }
     /** Buttons an armed Shift, Ctrl or Alt applies to: they glow while one is armed. */
     private val modifierAffected = mutableListOf<TextView>()
     private var pageIndex = initialPage.coerceIn(PAGES.indices)
@@ -78,8 +356,8 @@ class ExternalActionBarView(
         isMotionEventSplittingEnabled = true
         setBackgroundColor(theme.background)
         val pad = dp(8)
-        // 5 dp here, plus the tab bar's 1 dp and the panels' own 3 dp, makes a 9 dp gap to the tab bar.
-        val near = dp(5)
+        // Together with the tab bar's 1 dp and the panels' own gap this keeps about 9 dp to the tab bar.
+        val near = dp((8 - PadSettings.int(PadSettings.PANEL_GAP)).coerceAtLeast(2))
         // Side by side has no tab bar on the pad itself, so it gets the full margin all round.
         if (PadSettings.bool(PadSettings.SIDE_BY_SIDE)) setPadding(pad, pad, pad, pad)
         else if (PadSettings.int(PadSettings.TAB_POS) == 1) setPadding(pad, pad, pad, near) else setPadding(pad, near, pad, pad)
@@ -93,11 +371,12 @@ class ExternalActionBarView(
         }
         populatePage()
         modifierGroup = group(vertical = false, strong = false).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f * PadSettings.int(PadSettings.MOD_HEIGHT) / 100f).apply { setMargins(0, dp(3), 0, dp(3)) }
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f * PadSettings.int(PadSettings.MOD_HEIGHT) / 100f).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
             visibility = GONE
         }
         val numberGroup = group(vertical = true, strong = true).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f).apply { setMargins(0, dp(3), 0, dp(3)) }
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
+            if (editing) addView(panelHandle("Numbers"))
             orderedSlots(GROUP_NUMBERS, ACTION_SLOTS).chunked(3).forEach {
                 addView(keyRow(it, textSp = 26f, weight = 1f, numbers = true, canHide = false))
             }
@@ -112,17 +391,23 @@ class ExternalActionBarView(
             val rows = if (twoRows) listOf(slots.take((slots.size + 1) / 2), slots.drop((slots.size + 1) / 2)) else listOf(slots)
             group(vertical = true, strong = false).apply {
                 val height = 0.7f * PadSettings.int(PadSettings.EXTRA_HEIGHT) / 100f * rows.size
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, height).apply { setMargins(0, dp(3), 0, dp(3)) }
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, height).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
+                if (editing) addView(panelHandle("Extras"))
                 rows.forEach { addView(keyRow(it, textSp = 14f, weight = 1f, muted = true, wrap = true, canHide = false)) }
             }
         } else null
         // The optional Chat Buttons panel: Chat, Slash, Reply and Close in one row.
         val chatGroup: LinearLayout? = if (PadSettings.bool(PadSettings.CHAT_ON)) {
             group(vertical = true, strong = false).apply {
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f * PadSettings.int(PadSettings.CHAT_HEIGHT) / 100f).apply { setMargins(0, dp(3), 0, dp(3)) }
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.7f * PadSettings.int(PadSettings.CHAT_HEIGHT) / 100f).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
+                if (editing) addView(panelHandle("Chat"))
                 addView(keyRow(orderedSlots(GROUP_CHAT, CHAT_SLOTS), textSp = 14f, weight = 1f, muted = true, wrap = true, canHide = false))
             }
         } else null
+        panelViews["Numbers"] = numberGroup
+        panelViews["Modifiers"] = modifierGroup
+        extraGroup?.let { panelViews["Extras"] = it }
+        chatGroup?.let { panelViews["Chat"] = it }
         // The panels stack in the order chosen in settings (a movable list, see [PANEL_LABELS]).
         rightColumn = column(RIGHT_WEIGHT).apply {
             PadSettings.ordered(PANELS, PANEL_LABELS).forEach { panel ->
@@ -161,8 +446,9 @@ class ExternalActionBarView(
                 val slots = orderedSlots(page.id, page.slots).filter { !PadSettings.isHidden(it.label) }.take(SIDE_BY_SIDE_MAX)
                 pageHost.addView(
                     group(vertical = true, strong = false).apply {
-                        layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                        layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
                         slots.forEach { addView(keyRow(listOf(it), textSp = 13f, weight = 1f, muted = true, wrap = true)) }
+                        if (editing) hiddenSlots(page.id, page.slots).forEach { addView(ghostCard(it)) }
                     },
                 )
             }
@@ -174,11 +460,13 @@ class ExternalActionBarView(
         val slots = orderedSlots(page.id, page.slots).filter { !PadSettings.isHidden(it.label) }
         val columns = if (slots.size > SINGLE_COLUMN_MAX) slots.chunked((slots.size + 1) / 2) else listOf(slots)
         val split = columns.size > 1
-        columns.forEach { column ->
+        columns.forEachIndexed { index, column ->
             pageHost.addView(
                 group(vertical = true, strong = false).apply {
-                    layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                    layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { setMargins(panelGap(), panelGap(), panelGap(), panelGap()) }
                     column.forEach { addView(keyRow(listOf(it), textSp = if (split) 13f else 15f, weight = 1f, muted = true, wrap = split)) }
+                    // Edit mode: the hidden buttons wait at the end of the last column.
+                    if (editing && index == columns.lastIndex) hiddenSlots(page.id, page.slots).forEach { addView(ghostCard(it)) }
                 },
             )
         }
@@ -213,8 +501,14 @@ class ExternalActionBarView(
         orientation = if (vertical) VERTICAL else HORIZONTAL
         isMotionEventSplittingEnabled = true
         background = theme.groupBackground(resources.displayMetrics.density, strong)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
+        setPadding(panelPad(), panelPad(), panelPad(), panelPad())
     }
+
+    /** Space around each backing panel, from the settings. */
+    private fun panelGap() = dp(PadSettings.int(PadSettings.PANEL_GAP))
+
+    /** Space inside each backing panel, between its edge and its buttons. */
+    private fun panelPad() = dp(PadSettings.int(PadSettings.PANEL_PAD))
 
     private fun column(weight: Float) = LinearLayout(context).apply {
         orientation = VERTICAL
@@ -274,20 +568,33 @@ class ExternalActionBarView(
                 foreground = ChatIconDrawable(slot.label, accent ?: theme.text, theme.textPressed)
             }
             layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-                val margin = dp(3)
+                val margin = dp(PadSettings.int(PadSettings.BUTTON_GAP))
                 setMargins(margin, margin, margin, margin)
             }
             // Only buttons that take an armed modifier glow: not the page buttons, nor ones remapped to a combo.
             if (!slot.isolated && (comboFor(slot).mods.isEmpty() || mergesModifiers(slot))) modifierAffected.add(this)
+            if (editing) {
+                val selectedBg = theme.buttonBackground(resources.displayMetrics.density, 10f, active = false, emphasized = true, muted = muted, accent = accent)
+                editViews[slot.label] = EditView(this, background, selectedBg)
+                if (foreground == null) foreground = editOutline()
+            }
+            // A quick tap can lift before a frame is drawn, so the pressed look would barely show (or not at all).
+            // The look is kept for a short minimum; the key itself is still released the moment the finger lifts.
+            var pressStart = 0L
+            val showReleased = Runnable { isPressed = false }
             setOnTouchListener { view, event ->
+                if (editing) return@setOnTouchListener editTouch(view, event, slot)
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        view.removeCallbacks(showReleased)
                         view.isPressed = true
+                        pressStart = android.os.SystemClock.uptimeMillis()
                         PadSettings.haptic(view)
                         pressKey(comboFor(slot), isolated = slot.isolated, mergeModifiers = mergesModifiers(slot))
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        view.isPressed = false
+                        val visible = MIN_PRESS_LOOK_MS - (android.os.SystemClock.uptimeMillis() - pressStart)
+                        if (visible > 0) view.postDelayed(showReleased, visible) else view.isPressed = false
                         releaseKey(comboFor(slot).key)
                         if (event.actionMasked == MotionEvent.ACTION_UP &&
                             (slot.label == "Chat" || slot.label == "Slash" || slot.label == "Reply")
@@ -374,6 +681,9 @@ class ExternalActionBarView(
     }
 
     companion object {
+        /** The pressed look stays at least this long, so a quick tap still shows it. */
+        private const val MIN_PRESS_LOOK_MS = 110L
+
         const val GROUP_NUMBERS = "numbers"
         const val GROUP_EXTRAS = "extras"
 

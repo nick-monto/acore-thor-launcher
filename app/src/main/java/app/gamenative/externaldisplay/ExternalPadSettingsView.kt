@@ -1,7 +1,6 @@
 package app.gamenative.externaldisplay
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
@@ -34,6 +33,12 @@ class ExternalPadSettingsView(
     /** Set by the pad: shows the on-screen keyboard to type text (prompt, starting text, max length, result). */
     var onRequestText: ((String, String, Int, (String) -> Unit) -> Unit)? = null
 
+    /** Set by the pad: switches to edit-layout mode, where buttons are changed right on the pad. */
+    var onEditLayout: (() -> Unit)? = null
+
+    /** While a button is edited from the pad, where to go when its screen is done. Null when opened from the settings. */
+    private var editReturn: (() -> Unit)? = null
+
     private val density = resources.displayMetrics.density
     private val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -52,6 +57,11 @@ class ExternalPadSettingsView(
         content.removeAllViews()
         scrollTo(0, 0)
 
+        section("Edit layout") {
+            addView(note("Change the pad right where it is drawn: tap a button to rename, remap, recolor or hide it, drag buttons and panels to reorder them, and bring hidden buttons back."))
+            addView(rowOf(button("Edit layout") { onEditLayout?.invoke() }, filler = 2))
+        }
+
         section("Pad layout", collapsible = true) {
             addView(cycleRow("Tab bar", PadSettings.TAB_POS, listOf("Top", "Bottom")))
             addView(toggleRow(listOf("Swap sides (pages on the right)" to PadSettings.SWAP_SIDES)))
@@ -68,9 +78,10 @@ class ExternalPadSettingsView(
         }
         section("Number block", collapsible = true) {
             addView(toggleRow(listOf("Show 1-9 0 - =" to PadSettings.SEC_NUMBERS)))
-            addView(note("0% looks like the other buttons, 100% is the standard bold number look. The panel behind the numbers follows both sliders."))
+            addView(note("With all three at 0% the numbers look like the other buttons; 100% is the standard bold number look. The panel behind the numbers follows Outline and Face."))
             addView(sliderRow("Outline", PadSettings.NUM_OUTLINE, 0, 100) { "$it%" })
             addView(sliderRow("Face", PadSettings.NUM_FACE, 0, 100) { "$it%" })
+            addView(sliderRow("Recess", PadSettings.NUM_RECESS, 0, 100) { "$it%" })
         }
         section("Modifier keys", collapsible = true) {
             val orders = listOf("Shift, Ctrl, Alt", "Shift, Alt, Ctrl", "Ctrl, Shift, Alt", "Ctrl, Alt, Shift", "Alt, Shift, Ctrl", "Alt, Ctrl, Shift")
@@ -116,12 +127,16 @@ class ExternalPadSettingsView(
         section("Look and feel", collapsible = true) {
             addView(sliderRow("Muted borders", PadSettings.MUTED, 0, 100) { "$it" })
             addView(sliderRow("Backing panels", PadSettings.PANEL_LEVEL, 0, 200) { "$it%" })
+            addView(sliderRow("Panel gap", PadSettings.PANEL_GAP, 0, 8) { "${it * 2} dp" })
+            addView(sliderRow("Panel padding", PadSettings.PANEL_PAD, 0, 8) { "$it dp" })
+            addView(sliderRow("Button gap", PadSettings.BUTTON_GAP, 0, 6) { "${it * 2} dp" })
             addView(sliderRow("Label size", PadSettings.LABEL_SCALE, 80, 140) { "$it%" })
             addView(cycleRow("Haptics", PadSettings.HAPTICS, listOf("Off", "Light", "Normal", "Strong")))
         }
         section("Keyboard", collapsible = true) {
             addView(toggleRow(listOf("Pop-up when a key is pressed" to PadSettings.KB_POPUP)))
             addView(sliderRow("Pop-up hold time", PadSettings.KB_POPUP_MS, 0, 300) { if (it == 0) "Off" else "$it ms" })
+            addView(sliderRow("Pop-up opacity", PadSettings.KB_POPUP_ALPHA, 20, 100) { "$it%" })
             addView(sliderRow("Key height", PadSettings.KB_HEIGHT, 70, 110) { "$it%" })
             addView(sliderRow("Key border intensity", PadSettings.KB_BORDER, 0, 100) { "$it%" })
             addView(sliderRow("Caps double-tap time", PadSettings.KB_CAPS_MS, 150, 600) { "$it ms" })
@@ -288,8 +303,9 @@ class ExternalPadSettingsView(
                 SeekBar(context).apply {
                     max = maxValue
                     progress = start
-                    progressTintList = ColorStateList.valueOf(theme.border)
-                    thumbTintList = ColorStateList.valueOf(theme.borderBright)
+                    progressDrawable = theme.sliderTrack(density)
+                    thumb = theme.sliderThumb(density)
+                    splitTrack = false
                     layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                     setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                         override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -401,6 +417,35 @@ class ExternalPadSettingsView(
         }
     }
 
+    /** After a key is picked (or Back): the remap list, or the pad's edit mode when the button was opened from there. */
+    private fun afterPick() {
+        val back = editReturn
+        if (back == null) {
+            showRemap()
+            return
+        }
+        editReturn = null
+        showMain()
+        back()
+    }
+
+    /** Opens the rename, remap and recolor screen of one pad button, for edit mode. [onDone] runs when it is finished. */
+    fun openButtonEditor(label: String, onDone: () -> Unit) {
+        val default = ExternalActionBarView.remappableButtons().firstOrNull { it.first == label }?.second ?: return
+        editReturn = onDone
+        showKeyPicker(label, default)
+    }
+
+    /** What a button sends right now, such as P or Shift+V. */
+    fun sendsText(label: String): String {
+        PadSettings.remapped(label)?.let { return comboLabel(it) }
+        val default = ExternalActionBarView.remappableButtons().firstOrNull { it.first == label }?.second ?: return ""
+        return comboLabel(defaultValue(default))
+    }
+
+    /** The trim colors offered for a button. */
+    fun colorChoices(): List<Int> = COLOR_CHOICES.map { it.second }
+
     /** Shift, Ctrl and Alt picked for the key about to be chosen; starts from the button's current remap. */
     private val pickerMods = mutableSetOf<String>()
 
@@ -414,7 +459,7 @@ class ExternalPadSettingsView(
         section("Key for \"${PadSettings.displayName(label)}\"") {
             addView(
                 rowOf(
-                    button("Back") { showRemap() },
+                    button("Back") { afterPick() },
                     button("Rename", active = PadSettings.renamed(label) != null) {
                         onRequestText?.invoke("Name for \"$label\"", PadSettings.renamed(label) ?: "", MAX_NAME) { text ->
                             PadSettings.setRename(label, text)
@@ -427,7 +472,7 @@ class ExternalPadSettingsView(
                     },
                     button("Default (${comboLabel(defaultValue(default))})") {
                         PadSettings.setRemap(label, null)
-                        showRemap()
+                        afterPick()
                     },
                 ),
             )
@@ -484,7 +529,7 @@ class ExternalPadSettingsView(
                         if (chosen.isNotEmpty()) {
                             val keyMod = chosen.first()
                             PadSettings.setRemap(label, KeyCombo.encode(keyMod.second.name, chosen.drop(1).map { it.first }.toSet()))
-                            showRemap()
+                            afterPick()
                         }
                     },
                 ),
@@ -496,7 +541,7 @@ class ExternalPadSettingsView(
                         *chunk.map { key ->
                             button(keyName(key.name), active = current != null && KeyCombo.keyName(current) == key.name) {
                                 PadSettings.setRemap(label, KeyCombo.encode(key.name, pickerMods))
-                                showRemap()
+                                afterPick()
                             }
                         }.toTypedArray(),
                         filler = 6 - chunk.size,
@@ -516,11 +561,8 @@ class ExternalPadSettingsView(
         minHeight = dp(36)
         minimumHeight = dp(36)
         setPadding(0, 0, 0, 0)
-        background = GradientDrawable().apply {
-            cornerRadius = 8 * density
-            setColor(color ?: 0xFF28201A.toInt())
-            setStroke((if (selected) 3 else 1) * density.toInt().coerceAtLeast(1), if (selected) 0xFFFFFFFF.toInt() else theme.border)
-        }
+        // Same bevel as every other button; the color is the trim, and the current choice glows.
+        background = theme.buttonBackground(density, 8f, active = false, emphasized = selected, accent = color)
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
         setOnClickListener {
             PadSettings.haptic(this)
@@ -658,8 +700,9 @@ class ExternalPadSettingsView(
             val bar = SeekBar(context).apply {
                 this.max = max - min
                 progress = current - min
-                progressTintList = ColorStateList.valueOf(theme.border)
-                thumbTintList = ColorStateList.valueOf(theme.borderBright)
+                progressDrawable = theme.sliderTrack(density)
+                thumb = theme.sliderThumb(density)
+                splitTrack = false
                 layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {

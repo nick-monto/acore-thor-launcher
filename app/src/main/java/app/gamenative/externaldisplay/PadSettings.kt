@@ -2,6 +2,11 @@ package app.gamenative.externaldisplay
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
 import org.json.JSONObject
@@ -55,8 +60,16 @@ object PadSettings {
     const val NUM_OUTLINE = "num_outline"
     /** How raised the number buttons' face is: 0 matches the other buttons, 100 is the standard number look. */
     const val NUM_FACE = "num_face"
+    /** How sunken the number buttons are (darker face, inner shadow, tighter corners): 0 matches the other buttons, 100 is the standard number look. */
+    const val NUM_RECESS = "num_recess"
     /** Strength of every backing panel (the faint gold areas behind groups of buttons), in percent. */
     const val PANEL_LEVEL = "panel_level"
+    /** Space around each backing panel, in dp. The gap between two panels is twice this. */
+    const val PANEL_GAP = "panel_gap"
+    /** Space between a panel's edge and its buttons' edge, in dp (the panel's own padding). */
+    const val PANEL_PAD = "panel_pad"
+    /** Space around each button, in dp. The gap between two buttons is twice this. */
+    const val BUTTON_GAP = "button_gap"
     /** The optional "Chat Buttons" panel: Chat, Slash, Reply and Close in one row. Off by default. */
     const val CHAT_ON = "chat_on"
     /** Height of the Chat Buttons panel, in percent of its default. */
@@ -82,6 +95,7 @@ object PadSettings {
     const val KB_BORDER = "kb_border"
     const val KB_CAPS_MS = "kb_caps_ms"
     const val KB_POPUP_MS = "kb_popup_ms"
+    const val KB_POPUP_ALPHA = "kb_popup_alpha"
     const val DOUBLE_TAP_MS = "double_tap_ms"
     const val TP_SPEED = "trackpad_speed"
     const val TP_ACCEL = "trackpad_accel"
@@ -151,8 +165,12 @@ object PadSettings {
         MOD_GLOW_CTRL to 0,
         MOD_GLOW_ALT to 0,
         PANEL_LEVEL to 100,
+        PANEL_GAP to 1,
+        PANEL_PAD to 1,
+        BUTTON_GAP to 2,
         NUM_OUTLINE to 100,
         NUM_FACE to 100,
+        NUM_RECESS to 100,
         CHAT_ON to false,
         CHAT_HEIGHT to 100,
         EXTRA_ON to false,
@@ -169,6 +187,7 @@ object PadSettings {
         KB_BORDER to 100,
         KB_CAPS_MS to 350,
         KB_POPUP_MS to 50,
+        KB_POPUP_ALPHA to 80,
         DOUBLE_TAP_MS to 350,
         TP_SPEED to 7,
         TP_ACCEL to 10,
@@ -330,13 +349,67 @@ object PadSettings {
     val dpadMaxSpeed: Float get() = int(DPAD_MAX) / 10f
     val dpadRampMs: Long get() = int(DPAD_RAMP) * 100L
 
-    /** Haptics level: 0 off, 1 light, 2 normal, 3 strong. */
+    /**
+     * Haptics level: 0 off, 1 light, 2 normal, 3 strong.
+     *
+     * The pad lives in a window on the second display, and Android can silently drop a view's own haptic
+     * request from a window that is not the focused one. So the buzz goes straight to the device vibrator,
+     * which does not care which window was touched; the view's haptic call is only the fallback.
+     */
     fun haptic(view: View) {
-        when (int(HAPTICS)) {
-            1 -> view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            2 -> view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            3 -> view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val level = int(HAPTICS)
+        if (level <= 0) return
+        if (!buzz(view.context.applicationContext, level)) {
+            view.performHapticFeedback(
+                when (level) {
+                    1 -> HapticFeedbackConstants.KEYBOARD_TAP
+                    2 -> HapticFeedbackConstants.VIRTUAL_KEY
+                    else -> HapticFeedbackConstants.LONG_PRESS
+                },
+            )
         }
+    }
+
+    private var vibrator: Vibrator? = null
+
+    private fun vibratorFor(context: Context): Vibrator? {
+        vibrator?.let { return it }
+        val found = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        vibrator = found?.takeIf { it.hasVibrator() }
+        return vibrator
+    }
+
+    /** True when the vibrator took the request, false when the caller should fall back to the view. */
+    private fun buzz(context: Context, level: Int): Boolean = try {
+        val vib = vibratorFor(context) ?: return false
+        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            VibrationEffect.createPredefined(
+                when (level) {
+                    1 -> VibrationEffect.EFFECT_TICK
+                    2 -> VibrationEffect.EFFECT_CLICK
+                    else -> VibrationEffect.EFFECT_HEAVY_CLICK
+                },
+            )
+        } else {
+            when (level) {
+                1 -> VibrationEffect.createOneShot(8, 80)
+                2 -> VibrationEffect.createOneShot(15, 160)
+                else -> VibrationEffect.createOneShot(25, 255)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vib.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+        } else {
+            vib.vibrate(effect)
+        }
+        true
+    } catch (e: Exception) {
+        false
     }
 
     // Button remapping: pad button label -> XKeycode name.
@@ -435,6 +508,19 @@ object PadSettings {
         list.add(to, label)
         val json = orderJson().put(group, org.json.JSONArray(list))
         prefs?.edit()?.putString(ORDER, json.toString())?.apply()
+        version++
+    }
+
+    /** Saves [labels] as the whole order of [group]. */
+    fun setOrder(group: String, labels: List<String>) {
+        val json = orderJson().put(group, org.json.JSONArray(labels))
+        prefs?.edit()?.putString(ORDER, json.toString())?.apply()
+        version++
+    }
+
+    /** Shows every hidden button again. */
+    fun clearHidden() {
+        prefs?.edit()?.remove(HIDDEN)?.apply()
         version++
     }
 
